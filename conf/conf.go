@@ -57,6 +57,7 @@ type MonitorConfig struct {
 	Interval     int   `mapstructure:"Interval"`
 	LogThreshold int   `mapstructure:"LogThreshold"`
 	IPThreshold  int   `mapstructure:"IPThreshold"` // Added: IP (device) count warning threshold
+	MaxUserConn  int   `mapstructure:"MaxUserConn"` // Added: per-user max concurrent logical connections (0 = unlimited)
 }
 
 // Modified
@@ -80,7 +81,8 @@ func New() *Conf {
 			Enable:       true,
 			Interval:     30,
 			LogThreshold: 100,
-			IPThreshold:  10, // Added: default threshold for IPs is 10
+			IPThreshold:  10,  // Added: default threshold for IPs is 10
+			MaxUserConn:  300, // Added: default per-user max concurrent connections is 300
 		},
 	}
 }

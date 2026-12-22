@@ -62,6 +62,7 @@ func (v *V2Core) Start(infos []*panel.NodeInfo) error {
 	v.ihm = v.Server.GetFeature(inbound.ManagerType()).(inbound.Manager)
 	v.ohm = v.Server.GetFeature(outbound.ManagerType()).(outbound.Manager)
 	v.dispatcher = v.Server.GetFeature(routing.DispatcherType()).(*dispatcher.DefaultDispatcher)
+	v.dispatcher.MaxUserConn = v.Config.Monitor.MaxUserConn // Added: 注入单用户最大并发连接硬上限
 
 	// Added: 预编译并注入域名限制规则
 	if len(v.Config.DomainLimits) > 0 {

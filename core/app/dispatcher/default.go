@@ -124,6 +124,8 @@ type DefaultDispatcher struct {
 	Counter              sync.Map
 	LinkManagers         sync.Map              // map[string]*LinkManager
 	CompiledDomainLimits []CompiledDomainLimit // Added: 预编译的敏感域名规则与限额
+	MaxUserConn          int                   // Added: 单用户最大并发逻辑连接数 (0 = 不限制)
+	rejectLogTimes       sync.Map              // Added: map[string]int64 超限告警日志限频
 }
 
 func init() {
@@ -156,8 +158,35 @@ func (*DefaultDispatcher) Type() interface{} {
 }
 
 // Start implements common.Runnable.
-func (*DefaultDispatcher) Start() error {
+func (d *DefaultDispatcher) Start() error {
 	return nil
+}
+
+// checkUserConnLimit rejects new logical sub-connections when a user exceeds MaxUserConn.
+// Outer transport tunnels (e.g. XHTTP/WS) remain open to avoid triggering CDN retry storms.
+// Added
+func (d *DefaultDispatcher) checkUserConnLimit(ctx context.Context, tag, email, dest string, lm *LinkManager) bool {
+	if d.MaxUserConn <= 0 {
+		return false
+	}
+	count := lm.GetActiveCount()
+	if count < d.MaxUserConn {
+		return false
+	}
+	now := time.Now().Unix()
+	shouldLog := false
+	if v, ok := d.rejectLogTimes.Load(email); !ok || now-v.(int64) >= 30 {
+		d.rejectLogTimes.Store(email, now)
+		shouldLog = true
+	}
+	if shouldLog {
+		var activeIPs []string
+		if lim, err := limiter.GetLimiter(tag); err == nil {
+			activeIPs = lim.GetActiveIPs(email, 5)
+		}
+		errors.LogWarning(ctx, "Rejected connection for ", email, " to ", dest, " due to MaxUserConn limit (", count, "/", d.MaxUserConn, ") active IPs: ", activeIPs)
+	}
+	return true
 }
 
 // Close implements common.Closable.
@@ -217,6 +246,15 @@ func (d *DefaultDispatcher) getLink(ctx context.Context, destination net.Destina
 			d.LinkManagers.Store(user.Email, lm)
 		} else {
 			lm = lmloaded.(*LinkManager)
+		}
+
+		// Added: 单用户最大并发逻辑连接硬上限校验（仅拒绝子连接，不断开外层隧道）
+		if d.checkUserConnLimit(ctx, sessionInbound.Tag, user.Email, destination.String(), lm) {
+			common.Close(outboundLink.Writer)
+			common.Close(inboundLink.Writer)
+			common.Interrupt(outboundLink.Reader)
+			common.Interrupt(inboundLink.Reader)
+			return nil, nil, nil, errors.New("MaxUserConn limit exceeded")
 		}
 
 		// Added: 敏感域名并发连接限制校验
@@ -426,6 +464,13 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 			d.LinkManagers.Store(user.Email, lm)
 		} else {
 			lm = lmloaded.(*LinkManager)
+		}
+
+		// Added: 单用户最大并发逻辑连接硬上限校验（仅拒绝子连接，不断开外层隧道）
+		if d.checkUserConnLimit(ctx, sessionInbound.Tag, user.Email, destination.String(), lm) {
+			common.Close(outbound.Writer)
+			common.Interrupt(outbound.Reader)
+			return errors.New("MaxUserConn limit exceeded")
 		}
 
 		// Added: 敏感域名并发连接限制校验

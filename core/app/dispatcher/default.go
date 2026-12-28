@@ -708,6 +708,13 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
 	}
 
 	ob.Tag = handler.Tag()
+	// Added: 黑洞出站（blocked/block）在 Xray 内部会将 UDP 挂起 30~90 秒排空数据，
+	// 提前从 LinkManager 移除计数，避免已拦截的死连接误占 MaxUserConn 与 LogThreshold 槽位。
+	if mw != nil && mw.manager != nil {
+		if ob.Tag == "blocked" || ob.Tag == "block" {
+			mw.manager.RemoveWriter(mw)
+		}
+	}
 	if accessMessage := log.AccessMessageFromContext(ctx); accessMessage != nil {
 		if tag := handler.Tag(); tag != "" {
 			if inTag == "" {
